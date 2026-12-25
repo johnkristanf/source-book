@@ -1,0 +1,236 @@
+name: Draft spec from issue
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to draft a spec for"
+        required: true
+        type: number
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+env:
+  OPENCODE_MODEL: opencode/deepseek-v4.1-flash-free
+
+concurrency:
+  group: need-spec-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: true
+
+jobs:
+  draft-spec:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'need-spec'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve issue and change id
+        id: issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$ISSUE_NUMBER" | grep -qE '^[0-9]+$'; then
+            echo "::error::Invalid issue number: $ISSUE_NUMBER"
+            exit 1
+          fi
+          gh issue view "$ISSUE_NUMBER" \
+            --json number,title,body,url,author,assignees,comments \
+            --jq '{number, title, body, url, author: (.author.login // ""), assignees: [.assignees[].login], comments: [.comments[] | select(.author.login != "github-actions[bot]") | {author: (.author.login // ""), body}]}' \
+            > "$RUNNER_TEMP/issue.json"
+          slug="$(jq -r '.title' "$RUNNER_TEMP/issue.json" \
+            | tr '[:upper:]' '[:lower:]' \
+            | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' \
+            | cut -c1-40 \
+            | sed -E 's/-+$//')"
+          [ -n "$slug" ] || slug="spec"
+          change_id="issue-${ISSUE_NUMBER}-${slug}"
+          {
+            echo "number=$ISSUE_NUMBER"
+            echo "change_id=$change_id"
+            echo "branch=spec/$change_id"
+          } >> "$GITHUB_OUTPUT"
+          echo "Issue #$ISSUE_NUMBER -> change $change_id on branch spec/$change_id"
+
+      - name: Check out spec branch
+        env:
+          BRANCH: ${{ steps.issue.outputs.branch }}
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null; then
+            git checkout -B "$BRANCH" "origin/$BRANCH"
+          else
+            git checkout -b "$BRANCH"
+          fi
+
+      - name: Install OpenCode and OpenSpec (pinned)
+        run: npm install --global @opencode/cli@2.6.7 @fission-ai/openspec@2.4.2
+
+      - name: Initialize OpenSpec and scaffold change
+        env:
+          CHANGE_ID: ${{ steps.issue.outputs.change_id }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          if [ ! -f openspec/config.yaml ]; then
+            openspec init --tools none --no-animation --no-copilot-cloud .
+          fi
+          if [ ! -d "openspec/changes/$CHANGE_ID" ]; then
+            openspec new change "$CHANGE_ID" --description "Spec for issue #$ISSUE_NUMBER"
+          fi
+
+      - name: Draft spec with OpenCode
+        timeout-minutes: 20
+        env:
+          CHANGE_ID: ${{ steps.issue.outputs.change_id }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          opencode run --standalone --archived --auto \
+            --model "$OPENCODE_MODEL" \
+            --title "need-spec #$ISSUE_NUMBER" \
+            --file .github/prompts/need-spec.md \
+            --file "$RUNNER_TEMP/issue.json" \
+            "Draft the OpenSpec change $CHANGE_ID for issue #$ISSUE_NUMBER following the attached prompt file. The attached issue.json is the source material. Write only under openspec/changes/$CHANGE_ID/."
+
+      - name: Validate spec and scope
+        id: validation
+        env:
+          CHANGE_ID: ${{ steps.issue.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          changed="$(git status --porcelain | sed -E 's/^.{3}//; s/.* -> //' | sort -u)"
+          if [ -z "$changed" ]; then
+            echo "::error::OpenCode produced no changes."
+            exit 1
+          fi
+          if printf '%s\n' "$changed" | grep -qv '^openspec/'; then
+            echo "::error::OpenCode changed paths outside openspec/:"
+            printf '%s\n' "$changed" | grep -v '^openspec/' || true
+            exit 1
+          fi
+          proposal="openspec/changes/$CHANGE_ID/proposal.md"
+          if [ ! -f "$proposal" ] || ! grep -q '^## Open Questions' "$proposal"; then
+            echo "::error::$proposal is missing or has no '## Open Questions' section."
+            exit 1
+          fi
+          openspec validate "$CHANGE_ID" --strict --no-interactive
+          question_count="$(grep -c '^### Q[0-9]' "$proposal" || true)"
+          echo "question_count=$question_count" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Spec draft: $CHANGE_ID"
+            echo "- Open questions: $question_count"
+            echo '```'
+            git status --porcelain
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and push spec branch
+        env:
+          BRANCH: ${{ steps.issue.outputs.branch }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add openspec
+          if git diff --cached --quiet; then
+            echo "::error::Nothing staged under openspec/."
+            exit 1
+          fi
+          git commit -m "spec: add spec for #$ISSUE_NUMBER" \
+            -m "Drafted by the need-spec workflow with OpenCode ($OPENCODE_MODEL). Open questions in the proposal must be answered before this PR is marked ready."
+          git push --set-upstream origin "$BRANCH"
+
+      - name: Build PR body
+        env:
+          CHANGE_ID: ${{ steps.issue.outputs.change_id }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+          QUESTION_COUNT: ${{ steps.validation.outputs.question_count }}
+        run: |
+          set -euo pipefail
+          url="$(jq -r '.url' "$RUNNER_TEMP/issue.json")"
+          proposal="openspec/changes/$CHANGE_ID/proposal.md"
+          awk '/^## Open Questions/{flag=1; next} /^## /{flag=0} flag' "$proposal" \
+            | sed -e 's/^[[:space:]]*//' -e '/^$/d' > "$RUNNER_TEMP/questions.md" || true
+          [ -s "$RUNNER_TEMP/questions.md" ] || echo "No open questions identified from the source issue." > "$RUNNER_TEMP/questions.md"
+          {
+            printf '%s\n' "Draft OpenSpec change \`$CHANGE_ID\` generated from $url by the \`need-spec\` workflow (OpenCode, \`$OPENCODE_MODEL\`)."
+            printf '%s\n' "" "Spec files:" \
+              "- \`openspec/changes/$CHANGE_ID/proposal.md\`" \
+              "- \`openspec/changes/$CHANGE_ID/design.md\`" \
+              "- \`openspec/changes/$CHANGE_ID/tasks.md\`" \
+              "- delta specs under \`openspec/changes/$CHANGE_ID/specs/\`"
+            printf '%s\n' "" "## Open questions ($QUESTION_COUNT)" "" \
+              "Answer these in \`proposal.md\` before marking this PR ready. The agent was instructed not to invent answers." ""
+            cat "$RUNNER_TEMP/questions.md"
+            printf '%s\n' "" "## Review checklist" "" \
+              '- [ ] Every open question above has an `Answer:` filled in by a human in `proposal.md` (no `TBD` left)' \
+              '- [ ] Spec requirements still match the answers; adjust the delta specs if an answer changes behavior' \
+              '- [ ] Mark the PR ready for review only after the boxes above are checked' \
+              "" "Closes #$ISSUE_NUMBER"
+          } > "$RUNNER_TEMP/pr-body.md"
+
+      - name: Create or update draft PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.issue.outputs.branch }}
+        run: |
+          set -euo pipefail
+          title="$(jq -r '.title' "$RUNNER_TEMP/issue.json")"
+          assignees="$(jq -r '[.assignees[]] | join(",")' "$RUNNER_TEMP/issue.json")"
+          [ -n "$assignees" ] || assignees="$(jq -r '.author' "$RUNNER_TEMP/issue.json")"
+          existing="$(gh pr list --head "$BRANCH" --state open --json number,url --jq '.[0] // empty')"
+          if [ -z "$existing" ]; then
+            args=(--draft --title "spec: #${{ steps.issue.outputs.number }} $title" --body-file "$RUNNER_TEMP/pr-body.md" --head "$BRANCH")
+            [ -n "$assignees" ] && args+=(--assignee "$assignees")
+            pr_url="$(gh pr create "${args[@]}")"
+          else
+            pr_number="$(printf '%s' "$existing" | jq -r '.number')"
+            pr_url="$(printf '%s' "$existing" | jq -r '.url')"
+            edit_args=(--body-file "$RUNNER_TEMP/pr-body.md")
+            [ -n "$assignees" ] && edit_args+=(--add-assignee "$assignees")
+            gh pr edit "$pr_number" "${edit_args[@]}"
+          fi
+          echo "pr_url=$pr_url" >> "$GITHUB_OUTPUT"
+          echo "Draft PR: $pr_url"
+
+      - name: Comment on issue and remove label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          QUESTION_COUNT: ${{ steps.validation.outputs.question_count }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Draft spec PR opened: $PR_URL"
+            echo ""
+            echo "$QUESTION_COUNT open question(s) need answers in the proposal before the PR is marked ready. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/issue-comment.md"
+          gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/issue-comment.md"
+          gh issue edit "$ISSUE_NUMBER" --remove-label "need-spec" || true
+
+      - name: Comment failure on issue
+        if: failure() && steps.issue.outputs.number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          {
+            echo "Spec generation failed for this issue. See the workflow run for details: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo ""
+            echo "Fix the cause, then re-add the \`need-spec\` label to retry."
+          } > "$RUNNER_TEMP/failure-comment.md"
+          gh issue comment "$ISSUE_NUMBER" --body-file "$RUNNER_TEMP/failure-comment.md"
