@@ -93,6 +93,7 @@ jobs:
         env:
           CHANGE_ID: ${{ steps.issue.outputs.change_id }}
           ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+          STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
         run: |
           set -euo pipefail
           opencode run --standalone --archived --auto \
@@ -124,6 +125,10 @@ jobs:
             exit 1
           fi
           openspec validate "$CHANGE_ID" --strict --no-interactive
+          if grep -rE 'AQ[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{10,}' "openspec/changes/$CHANGE_ID" >/dev/null; then
+            echo "::error::Possible credential leaked into spec files; refusing to commit."
+            exit 1
+          fi
           question_count="$(grep -c '^### Q[0-9]' "$proposal" || true)"
           echo "question_count=$question_count" >> "$GITHUB_OUTPUT"
           {

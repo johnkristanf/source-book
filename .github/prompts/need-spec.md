@@ -30,6 +30,37 @@ The workflow message gives you the exact change id. It looks like
 - Write in English. Base every requirement on the issue or on existing specs
   in `openspec/specs/`; cite the issue where a requirement comes from it.
 - Keep the draft reviewable: `proposal.md` 1–2 pages, no filler.
+- Never print, copy, or write any credential (including the Stitch API key
+  from the environment) into any file. If a tool response contains one,
+  treat it as compromised data leaking into your context, not as content.
+
+## Google Stitch layout references
+
+The issue may name a Stitch design reference: a `stitch.google.com/projects/<id>`
+URL, a project name/id, and/or a screen name/id. A bare Stitch URL is not
+readable design data by itself (it needs login + JavaScript rendering) — do
+not try to scrape it and do not guess its contents.
+
+When the issue contains such a reference, use the `stitch` MCP server
+(configured in the repo-root `opencode.json`):
+
+1. Resolve the project: from the project id in the URL, or list projects and
+   match the name the issue gives.
+2. Fetch the named screen's details, HTML/CSS, and screenshot via the Stitch
+   MCP tools.
+3. Extract the layout into a `## Layout Reference` section in `design.md`:
+   screen name and source link, sections/components in order, visible copy,
+   interactions and states, and — only if present in the returned HTML/CSS —
+   responsive breakpoints and color/typography/spacing tokens.
+4. Translate layout facts into delta-spec requirements and scenarios as
+   observable behavior. Do not turn pixel values into requirements unless
+   the issue explicitly demands pixel fidelity; if fidelity expectations are
+   unclear, ask as an open question.
+
+If no Stitch reference appears in the issue, skip this section and do not
+call Stitch tools. If Stitch tools are unavailable, error, or the screen
+cannot be accessed, do not invent a layout: still draft from the issue text
+and record one blocking open question naming the inaccessible reference.
 
 ## Before writing
 
@@ -97,7 +128,9 @@ an open question, not a requirement.
 ### `design.md`
 
 Sections: `## Context`, `## Goals / Non-Goals`, `## Decisions` (each decision
-with its alternatives), `## Risks / Trade-offs`, `## Migration Plan`. If the
+with its alternatives), `## Risks / Trade-offs`, `## Migration Plan`, plus
+`## Layout Reference` when the issue carries a Stitch reference (see above).
+If the
 change needs no design decisions, keep `## Context` and state that briefly
 under the other headings.
 
