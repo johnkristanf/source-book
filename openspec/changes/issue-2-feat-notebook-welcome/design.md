@@ -36,13 +36,17 @@ Treat the deliverable as presentation work in the existing React Router client.
 
 ### D2. Reuse the existing client UI stack
 
-Build the interface with the existing Tailwind CSS v4, shadcn/ui, and Lucide
-setup and follow the rules in `client/AGENTS.md`.
+Build the interface with Tailwind CSS v4 (already configured in
+`client/app/app.css`) and follow the project's required shadcn/ui and Lucide
+standards from `client/AGENTS.md`. Because shadcn/ui is not initialized yet,
+that initialization is part of the UI work, not a new design direction.
 
 - **Alternatives considered:** Introduce a new styling or component system; add
   custom CSS outside the existing theme.
 - **Rationale:** The repository's frontend standard requires these tools and
-  does not call for new dependencies.
+  does not call for a different stack.
+- **Consequences:** `components.json`, `app/components/ui/`, and any required
+  npm packages (shadcn/ui, `lucide-react`) may be added during implementation.
 
 ### D3. Defer layout and route specifics to the open questions
 
@@ -60,12 +64,14 @@ Q1–Q3 are resolved.
   the issue; acceptance criteria may be subjective until Q3 is answered.
 - Assuming a static layout could conflict with expectations for interactive
   notebook/chat behavior if Q4 is answered differently.
-- Leaving the template home view in place could expose dead UI if Q2 is not
-  resolved.
+- Keeping template leftovers reachable in the client would expose dead UI;
+  `client/AGENTS.md` requires removing them, while the home route choice is
+  tracked in Q2.
 
 ## Migration Plan
 
 No data migration or server deployment changes are planned. After the open
 questions are answered and the layout is implemented, deploy the updated client
 build; rollback is reverting the client route and component changes. Template
-UI removal/replacement depends on Q2.
+leftovers under `client/app/welcome/` are removed; whether the home route
+content is replaced depends on Q2.

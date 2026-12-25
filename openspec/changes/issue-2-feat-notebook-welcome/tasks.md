@@ -11,10 +11,13 @@
 ## 2. Implement Chat Welcome Layout
 
 - [ ] 2.1 Implement the chat welcome interface layout in the client using the resolved component/content decisions (Q1)
-- [ ] 2.2 Place the layout on the confirmed route and replace or remove the template home UI if confirmed (Q2)
+- [ ] 2.2 Based on Q2, place the layout on the confirmed route and remove the
+  template leftovers (`client/app/welcome/` and default route content)
 - [ ] 2.3 Match the design details confirmed from the Stitch reference, including responsive and theme expectations (Q3)
-- [ ] 2.4 Apply the project's existing Tailwind/shadcn/Lucide and accessibility standards
-- [ ] 2.5 Include any data or interactive behavior confirmed in Q4, or leave the view presentation-only if excluded
+- [ ] 2.4 Initialize/use the project's Tailwind/shadcn/Lucide patterns and
+  accessibility standards as required by `client/AGENTS.md`
+- [ ] 2.5 Include any data or interactive behavior confirmed in Q4, or leave
+  the view presentation-only if excluded
 
 ## 3. Verify
 

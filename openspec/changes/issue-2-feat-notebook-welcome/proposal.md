@@ -13,8 +13,8 @@ reference.
 
 - Add a chat welcome interface layout in the client application, using the
   Stitch design reference linked in issue #2.
-- Replace or remove the template welcome UI when the new layout is implemented,
-  per `client/AGENTS.md`.
+- Remove template leftovers (`client/app/welcome/` and template content in the
+  home route) as part of implementing the feature, per `client/AGENTS.md`.
 
 ## Capabilities
 
@@ -30,12 +30,16 @@ None.
 
 - **Client UI and routing:** the React Router home route and related UI
   components in `client/app/`; template files under `client/app/welcome/` are
-  replaced or removed as part of the feature.
-- **Styling:** existing Tailwind CSS and shadcn/ui setup, following project
-  design tokens and accessibility rules.
+  removed as part of the feature.
+- **Styling:** existing Tailwind CSS v4 setup in `client/app/app.css`, using
+  the project's shadcn/ui and Lucide standards. shadcn/ui is not initialized
+  yet (`components.json` and `app/components/ui/` do not exist), so UI work may
+  add shadcn/ui components and `lucide-react` per `client/AGENTS.md`.
 - **Server/API:** no API, schema, or data-model changes are specified by the
   issue; whether any are needed is tracked in Q4.
-- **Dependencies:** none specified.
+- **Dependencies:** none specified by the issue; any dependency addition
+  needed to meet `client/AGENTS.md` (e.g. `shadcn` initialization) must follow
+  the client's npm-only rule and be justified in implementation.
 
 ## Open Questions
 
@@ -49,12 +53,14 @@ None.
 - **Blocking:** yes
 - **Answer:** TBD — awaiting human
 
-### Q2. Where should the chat welcome layout live in the app, and should it replace the current template home route?
+### Q2. Which route should host the chat welcome layout, and should the current home route be replaced?
 
-- **Why it matters:** This determines route registration and whether the
-  existing template home view is removed.
-- **Options considered:** Replace the current home route; add a new dedicated
-  route alongside the current home view
+- **Why it matters:** This determines route registration in `app/routes.ts`
+  and whether the current home route content is replaced. `client/AGENTS.md`
+  requires removing template leftovers, but the issue does not name a route
+  or URL.
+- **Options considered:** Replace the current `/` home route with the layout;
+  add a new dedicated route alongside the current home view
 - **Blocking:** yes
 - **Answer:** TBD — awaiting human
 
