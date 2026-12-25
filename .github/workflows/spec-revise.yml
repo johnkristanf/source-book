@@ -1,0 +1,251 @@
+name: Spec revise
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+env:
+  OPENCODE_MODEL: opencode/nemotron-3.5-super-vl-free
+
+concurrency:
+  group: spec-revise-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: >
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/revise') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      github.event.comment.user.login != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pr_number: ${{ steps.pr.outputs.pr_number }}
+      branch: ${{ steps.pr.outputs.branch }}
+      change_id: ${{ steps.pr.outputs.change_id }}
+      is_spec: ${{ steps.pr.outputs.is_spec }}
+    steps:
+      - name: Resolve PR branch and change id
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" \
+            --json number,title,url,state,headRefName \
+            > "$RUNNER_TEMP/pr.json"
+          branch="$(jq -r '.headRefName' "$RUNNER_TEMP/pr.json")"
+          state="$(jq -r '.state' "$RUNNER_TEMP/pr.json")"
+          is_spec=false
+          if [ "$state" = "OPEN" ] && printf '%s' "$branch" | grep -qE '^spec/issue-[0-9]+-'; then
+            is_spec=true
+          fi
+          {
+            echo "pr_number=$PR_NUMBER"
+            echo "branch=$branch"
+            echo "change_id=${branch#spec/}"
+            echo "is_spec=$is_spec"
+          } >> "$GITHUB_OUTPUT"
+          echo "PR #$PR_NUMBER branch=$branch state=$state is_spec=$is_spec"
+
+  revise:
+    needs: resolve
+    if: needs.resolve.outputs.is_spec == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.branch }}
+          fetch-depth: 0
+
+      - name: Verify change folder exists
+        env:
+          CHANGE_ID: ${{ needs.resolve.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "openspec/changes/$CHANGE_ID" ]; then
+            echo "::error::No change folder openspec/changes/$CHANGE_ID on this branch."
+            exit 1
+          fi
+
+      - name: Install OpenCode and OpenSpec (pinned)
+        run: npm install --global @opencode/cli@2.6.7 @fission-ai/openspec@2.4.2
+
+      - name: Build revise context from PR comments
+        id: context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" --json number,title,url > "$RUNNER_TEMP/pr-info.json"
+          gh pr view "$PR_NUMBER" --json comments > "$RUNNER_TEMP/comments-all.json"
+          gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" --paginate --slurp \
+            --jq 'add | [.[] | select(.user.login != "github-actions[bot]") | {id, author: (.user.login // ""), author_association, body, path, created_at}]' \
+            > "$RUNNER_TEMP/review-comments.json"
+          upto="$(jq -r '[.comments[] | .body | capture("spec-revise:revised-upto (?<id>[0-9]+)")? | .id // empty] | last // "0"' "$RUNNER_TEMP/comments-all.json")"
+          jq --argjson upto "$upto" '[.comments[] | select(.author.login != "github-actions[bot]" and .id > $upto) | {id, author: (.author.login // ""), authorAssociation, body, createdAt}]' \
+            "$RUNNER_TEMP/comments-all.json" > "$RUNNER_TEMP/comments.json"
+          last_id="$(jq -r '[.comments[] | select(.author.login != "github-actions[bot]") | .id] | max // 0' "$RUNNER_TEMP/comments-all.json")"
+          jq -n \
+            --argjson revised_upto "$upto" \
+            --slurpfile info "$RUNNER_TEMP/pr-info.json" \
+            --slurpfile comments "$RUNNER_TEMP/comments.json" \
+            --slurpfile reviews "$RUNNER_TEMP/review-comments.json" \
+            '{pr_number: $info[0].number, title: $info[0].title, url: $info[0].url, revised_upto: $revised_upto, comments: $comments[0], review_comments: $reviews[0]}' \
+            > "$RUNNER_TEMP/revise-context.json"
+          count="$(jq -r 'length' "$RUNNER_TEMP/comments.json")"
+          {
+            echo "last_id=$last_id"
+            echo "comment_count=$count"
+          } >> "$GITHUB_OUTPUT"
+          echo "Feeding $count new conversation comment(s); revised_upto=$upto last_id=$last_id"
+
+      - name: Revise spec with OpenCode
+        timeout-minutes: 20
+        env:
+          CHANGE_ID: ${{ needs.resolve.outputs.change_id }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          STITCH_API_KEY: ${{ secrets.STITCH_API_KEY }}
+        run: |
+          set -euo pipefail
+          opencode run --standalone --archived --auto \
+            --model "$OPENCODE_MODEL" \
+            --title "spec-revise #$PR_NUMBER" \
+            --file .github/prompts/spec-revise.md \
+            --file "$RUNNER_TEMP/revise-context.json" \
+            "Revise the OpenSpec change $CHANGE_ID on this branch following the attached prompt file. The attached revise-context.json is the source material. Write only under openspec/changes/$CHANGE_ID/."
+
+      - name: Validate spec and scope
+        id: validation
+        env:
+          CHANGE_ID: ${{ needs.resolve.outputs.change_id }}
+        run: |
+          set -euo pipefail
+          changed="$(git status --porcelain | sed -E 's/^.{3}//; s/.* -> //' | sort -u)"
+          if [ -z "$changed" ]; then
+            echo "no_changes=true" >> "$GITHUB_OUTPUT"
+            echo "No spec changes produced (no answered questions or corrections found)."
+            exit 0
+          fi
+          if printf '%s\n' "$changed" | grep -qv '^openspec/'; then
+            echo "::error::OpenCode changed paths outside openspec/:"
+            printf '%s\n' "$changed" | grep -v '^openspec/' || true
+            exit 1
+          fi
+          proposal="openspec/changes/$CHANGE_ID/proposal.md"
+          if [ ! -f "$proposal" ] || ! grep -q '^## Open Questions' "$proposal"; then
+            echo "::error::$proposal is missing or has no '## Open Questions' section."
+            exit 1
+          fi
+          openspec validate "$CHANGE_ID" --strict --no-interactive
+          if grep -rE 'AQ[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{10,}' "openspec/changes/$CHANGE_ID" >/dev/null; then
+            echo "::error::Possible credential leaked into spec files; refusing to commit."
+            exit 1
+          fi
+          question_count="$(grep -c '^### Q[0-9]' "$proposal" || true)"
+          {
+            echo "no_changes=false"
+            echo "question_count=$question_count"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Spec revision: $CHANGE_ID"
+            echo "- Open questions remaining: $question_count"
+            echo '```'
+            git status --porcelain
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and push revision
+        if: steps.validation.outputs.no_changes != 'true'
+        env:
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add openspec
+          if git diff --cached --quiet; then
+            echo "::error::Nothing staged under openspec/."
+            exit 1
+          fi
+          git commit -m "spec: revise per PR comments" \
+            -m "Revised by the spec-revise workflow with OpenCode ($OPENCODE_MODEL) from PR comments."
+          git push origin "HEAD:$BRANCH"
+
+      - name: Refresh PR body and comment summary
+        if: steps.validation.outputs.no_changes != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANGE_ID: ${{ needs.resolve.outputs.change_id }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          QUESTION_COUNT: ${{ steps.validation.outputs.question_count }}
+          LAST_ID: ${{ steps.context.outputs.last_id }}
+        run: |
+          set -euo pipefail
+          source_issue="$(printf '%s' "$CHANGE_ID" | cut -d- -f2)"
+          proposal="openspec/changes/$CHANGE_ID/proposal.md"
+          awk '/^## Open Questions/{flag=1; next} /^## /{flag=0} flag' "$proposal" \
+            | sed -e 's/^[[:space:]]*//' -e '/^$/d' > "$RUNNER_TEMP/questions.md" || true
+          [ -s "$RUNNER_TEMP/questions.md" ] || echo "No open questions identified from the source issue." > "$RUNNER_TEMP/questions.md"
+          {
+            printf '%s\n' "OpenSpec change \`$CHANGE_ID\` (source issue #$source_issue), revised by the \`spec-revise\` workflow (OpenCode, \`$OPENCODE_MODEL\`) from PR comments. Latest revision pushed to this branch."
+            printf '%s\n' "" "Spec files:" \
+              "- \`openspec/changes/$CHANGE_ID/proposal.md\`" \
+              "- \`openspec/changes/$CHANGE_ID/design.md\`" \
+              "- \`openspec/changes/$CHANGE_ID/tasks.md\`" \
+              "- delta specs under \`openspec/changes/$CHANGE_ID/specs/\`"
+            printf '%s\n' "" "## Open questions ($QUESTION_COUNT)" "" \
+              "Answer these in PR comments (or the \`Answer:\` field in \`proposal.md\`), then comment \`/revise\` to apply the answers as decisions." ""
+            cat "$RUNNER_TEMP/questions.md"
+            printf '%s\n' "" "## Review checklist" "" \
+              '- [ ] Every open question above has an `Answer:` filled in by a human in `proposal.md` (no `TBD` left)' \
+              '- [ ] Spec requirements still match the answers; adjust the delta specs if an answer changes behavior' \
+              '- [ ] Mark the PR ready for review only after the boxes above are checked' \
+              "" "Closes #$source_issue"
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr edit "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Spec revised from the latest PR comments and pushed to this branch."
+            echo ""
+            echo "Open questions remaining: $QUESTION_COUNT. Answer in comments, then type \`/revise\` again to apply."
+            echo "<!-- spec-revise:revised-upto $LAST_ID -->"
+          } > "$RUNNER_TEMP/pr-comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-comment.md"
+
+      - name: Comment no-changes outcome
+        if: steps.validation.outputs.no_changes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          LAST_ID: ${{ steps.context.outputs.last_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "No spec changes were made: no answered questions or corrections were found in the latest trusted comments. Answer an open question (or fill its \`Answer:\` field in \`proposal.md\`), then type \`/revise\` again."
+            echo "<!-- spec-revise:revised-upto $LAST_ID -->"
+          } > "$RUNNER_TEMP/pr-comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-comment.md"
+
+      - name: Comment failure on PR
+        if: failure() && needs.resolve.outputs.pr_number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+        run: |
+          {
+            echo "Spec revision failed. See the workflow run for details: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo ""
+            echo "Fix the cause, then type \`/revise\` again to retry."
+          } > "$RUNNER_TEMP/failure-comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/failure-comment.md"
