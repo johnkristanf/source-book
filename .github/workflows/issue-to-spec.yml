@@ -16,10 +16,10 @@ permissions:
   issues: write
 
 env:
-  OPENCODE_MODEL: opencode/deepseek-v4.1-flash-free
+  OPENCODE_MODEL: opencode/nemotron-3.5-super-vl-free
 
 concurrency:
-  group: need-spec-${{ github.event.issue.number || inputs.issue_number }}
+  group: issue-to-spec-${{ github.event.issue.number || inputs.issue_number }}
   cancel-in-progress: true
 
 jobs:
@@ -98,8 +98,8 @@ jobs:
           set -euo pipefail
           opencode run --standalone --archived --auto \
             --model "$OPENCODE_MODEL" \
-            --title "need-spec #$ISSUE_NUMBER" \
-            --file .github/prompts/need-spec.md \
+            --title "issue-to-spec #$ISSUE_NUMBER" \
+            --file .github/prompts/issue-to-spec.md \
             --file "$RUNNER_TEMP/issue.json" \
             "Draft the OpenSpec change $CHANGE_ID for issue #$ISSUE_NUMBER following the attached prompt file. The attached issue.json is the source material. Write only under openspec/changes/$CHANGE_ID/."
 
@@ -153,7 +153,7 @@ jobs:
             exit 1
           fi
           git commit -m "spec: add spec for #$ISSUE_NUMBER" \
-            -m "Drafted by the need-spec workflow with OpenCode ($OPENCODE_MODEL). Open questions in the proposal must be answered before this PR is marked ready."
+            -m "Drafted by the issue-to-spec workflow with OpenCode ($OPENCODE_MODEL). Open questions in the proposal must be answered before this PR is marked ready."
           git push --set-upstream origin "$BRANCH"
 
       - name: Build PR body
@@ -169,7 +169,7 @@ jobs:
             | sed -e 's/^[[:space:]]*//' -e '/^$/d' > "$RUNNER_TEMP/questions.md" || true
           [ -s "$RUNNER_TEMP/questions.md" ] || echo "No open questions identified from the source issue." > "$RUNNER_TEMP/questions.md"
           {
-            printf '%s\n' "Draft OpenSpec change \`$CHANGE_ID\` generated from $url by the \`need-spec\` workflow (OpenCode, \`$OPENCODE_MODEL\`)."
+            printf '%s\n' "Draft OpenSpec change \`$CHANGE_ID\` generated from $url by the \`issue-to-spec\` workflow (OpenCode, \`$OPENCODE_MODEL\`)."
             printf '%s\n' "" "Spec files:" \
               "- \`openspec/changes/$CHANGE_ID/proposal.md\`" \
               "- \`openspec/changes/$CHANGE_ID/design.md\`" \

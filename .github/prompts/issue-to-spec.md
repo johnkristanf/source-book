@@ -94,10 +94,15 @@ Exact top-level sections, in this order:
   ```markdown
   ### Q1. <the question>
   - **Why it matters:** <what decision this blocks>
-  - **Options considered:** <option A>; <option B> (or: No options identified yet)
+  - **Options considered:** A. <option A>; B. <option B> (add C., D., … for more)
   - **Blocking:** yes
   - **Answer:** TBD — awaiting human
   ```
+
+  Every open question must offer **at least 2 concrete answer options**
+  (A, B, …). If only one real option exists, add "B. Defer — keep current
+  behavior / decide later" as the second option. Never write "no options
+  identified" and never leave a question with a single option.
 
   If the issue truly leaves nothing material unanswered, write exactly
   `No open questions identified from the source issue.` under this heading.
