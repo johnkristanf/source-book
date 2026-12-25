@@ -38,7 +38,7 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          gh pr view "$PR_NUMBER" \
+          gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" \
             --json number,title,url,state,headRefName \
             > "$RUNNER_TEMP/pr.json"
           branch="$(jq -r '.headRefName' "$RUNNER_TEMP/pr.json")"
@@ -87,8 +87,8 @@ jobs:
           PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
         run: |
           set -euo pipefail
-          gh pr view "$PR_NUMBER" --json number,title,url > "$RUNNER_TEMP/pr-info.json"
-          gh pr view "$PR_NUMBER" --json comments > "$RUNNER_TEMP/comments-all.json"
+          gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --json number,title,url > "$RUNNER_TEMP/pr-info.json"
+          gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --json comments > "$RUNNER_TEMP/comments-all.json"
           gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" --paginate --slurp \
             --jq 'add | [.[] | select(.user.login != "github-actions[bot]") | {id, author: (.user.login // ""), author_association, body, path, created_at}]' \
             > "$RUNNER_TEMP/review-comments.json"
@@ -213,14 +213,14 @@ jobs:
               '- [ ] Mark the PR ready for review only after the boxes above are checked' \
               "" "Closes #$source_issue"
           } > "$RUNNER_TEMP/pr-body.md"
-          gh pr edit "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-body.md"
+          gh pr edit "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --body-file "$RUNNER_TEMP/pr-body.md"
           {
             echo "Spec revised from the latest PR comments and pushed to this branch."
             echo ""
             echo "Open questions remaining: $QUESTION_COUNT. Answer in comments, then type \`/revise\` again to apply."
             echo "<!-- spec-revise:revised-upto $LAST_ID -->"
           } > "$RUNNER_TEMP/pr-comment.md"
-          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-comment.md"
+          gh pr comment "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --body-file "$RUNNER_TEMP/pr-comment.md"
 
       - name: Comment no-changes outcome
         if: steps.validation.outputs.no_changes == 'true'
@@ -234,7 +234,7 @@ jobs:
             echo "No spec changes were made: no answered questions or corrections were found in the latest trusted comments. Answer an open question (or fill its \`Answer:\` field in \`proposal.md\`), then type \`/revise\` again."
             echo "<!-- spec-revise:revised-upto $LAST_ID -->"
           } > "$RUNNER_TEMP/pr-comment.md"
-          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/pr-comment.md"
+          gh pr comment "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --body-file "$RUNNER_TEMP/pr-comment.md"
 
       - name: Comment failure on PR
         if: failure() && needs.resolve.outputs.pr_number != ''
@@ -248,4 +248,4 @@ jobs:
             echo ""
             echo "Fix the cause, then type \`/revise\` again to retry."
           } > "$RUNNER_TEMP/failure-comment.md"
-          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/failure-comment.md"
+          gh pr comment "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --body-file "$RUNNER_TEMP/failure-comment.md"
